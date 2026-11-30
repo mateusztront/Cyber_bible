@@ -361,6 +361,15 @@ def _mark_psalm_stanza_refrains(content_list: List[str]) -> List[str]:
     return out
 
 
+# Passion Gospel legend: "+ — słowa Chrystusa", "E — słowa Ewangelisty", ...
+# Matched only at the start of a line (after the speaker marker), because the
+# words themselves also occur in ordinary titles, e.g. the 30 Nov headline
+# "Wiara rodzi się ze słowa Chrystusa", which a plain substring check dropped.
+_PASSION_LEGEND_RE = re.compile(
+    r"^[\s+†EIT.:;,—–-]*słowa (Chrystusa|Ewangelisty|innych osób pojedynczych|kilku osób lub tłumu)\b"
+)
+
+
 def _clean_content_list(content_list: List[str]) -> List[str]:
     """Clean and normalize the scraped content list."""
     content_list = _mark_psalm_stanza_refrains(content_list)
@@ -393,11 +402,6 @@ def _clean_content_list(content_list: List[str]) -> List[str]:
             "Jezus przed Annaszem",
             "Jezus wydany na śmierć",
             "Przebicie boku Jezusa",
-            # Passion Gospel rubric / legend lines (speaker marker explanations)
-            "słowa Chrystusa",
-            "słowa Ewangelisty",
-            "słowa innych osób pojedynczych",
-            "słowa kilku osób lub tłumu",
         ]
         # Exact-match headers — short names that could appear in scripture text
         skip_headers_exact = {
@@ -418,6 +422,8 @@ def _clean_content_list(content_list: List[str]) -> List[str]:
         if text.strip() in skip_headers_exact:
             continue
         if any(phrase in text for phrase in skip_phrases):
+            continue
+        if _PASSION_LEGEND_RE.match(text):
             continue
 
         # Strip whitespace
@@ -1019,6 +1025,13 @@ def _ensure_gospel_subtitle_slot(content_dic: Dict[str, List[str]]) -> None:
         return
     if gospel[1].startswith("Słowa Ewangelii"):
         content_dic["EWANGELIA"] = [gospel[0], ""] + gospel[1:]
+
+    # Same for the other readings: without a headline, "Czytanie z..." would
+    # take the subtitle slot and the first paragraph the bold-intro slot.
+    for key, reading in list(content_dic.items()):
+        if "CZYTANIE" in key and len(reading) >= 2 and reading[1].startswith("Czytanie z"):
+            content_dic[key] = [reading[0], ""] + reading[1:]
+            logger.info(f"{key} has no headline; leaving it blank")
 
 
 def _split_long_paragraphs(content_dic: Dict[str, List[str]], max_chars: int = 350) -> None:

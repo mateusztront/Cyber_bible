@@ -126,3 +126,37 @@ class TestLoadReadings:
         with patch.object(cg, "_download_content_list", return_value=list(CHRIST_THE_KING)), \
              patch.object(cg, "_brewiarz_has_second_reading", return_value=False):
             assert "DRUGIE CZYTANIE" in cg.get_readings_for_cover("2025-11-09")
+
+
+class TestReadingHeadline:
+    ST_ANDREW = [
+        "Teksty czytań mszalnych",
+        "PIERWSZE CZYTANIE", "Rz 10,9-18", "Wiara rodzi się ze słowa Chrystusa",
+        "Czytanie z Listu świętego Pawła Apostoła do Rzymian",
+        "Jeżeli ustami swoimi wyznasz, że Jezus jest Panem, osiągniesz zbawienie.", "Oto słowo Boże.",
+        "PSALM RESPONSORYJNY", "Ps 19,2-3.4-5", "Refren: Po całej ziemi ich głos się rozchodzi.",
+        "Niebiosa głoszą chwałę Boga.", "Refren.",
+        "ŚPIEW PRZED EWANGELIĄ", "Mt 4,19", "Aklamacja: Alleluja, alleluja, alleluja.",
+        "Pójdźcie za Mną, a uczynię was rybakami ludzi.", "Aklamacja: Alleluja, alleluja, alleluja.",
+        "EWANGELIA", "Mt 4,18-22", "Powołanie pierwszych uczniów",
+        "Słowa Ewangelii według świętego Mateusza", "Gdy Jezus przechodził obok Jeziora Galilejskiego...",
+        "Oto słowo Pańskie.",
+    ]
+
+    def test_st_andrew_first_reading_keeps_headline(self):
+        with patch.object(cg, "_download_content_list", return_value=list(self.ST_ANDREW)):
+            first = cg._get_readings_dict("2026-11-30")["PIERWSZE CZYTANIE"]
+        assert first[:3] == [
+            "Rz 10,9-18",
+            "Wiara rodzi się ze słowa Chrystusa",
+            "Czytanie z Listu świętego Pawła Apostoła do Rzymian",
+        ]
+
+    def test_missing_headline_leaves_slot_blank(self):
+        content = [line for line in self.ST_ANDREW if line != "Wiara rodzi się ze słowa Chrystusa"]
+        with patch.object(cg, "_download_content_list", return_value=content):
+            first = cg._get_readings_dict("2026-11-30")["PIERWSZE CZYTANIE"]
+        # "Czytanie z..." stays in the bold intro slot, scripture stays body
+        assert first[1] == ""
+        assert first[2].startswith("Czytanie z")
+        assert first[3].startswith("Jeżeli ustami")

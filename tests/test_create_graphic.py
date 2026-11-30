@@ -71,6 +71,22 @@ class TestCleanContentList:
         assert "normal text" in result
         assert "more scripture text" in result
 
+    def test_legend_variants_without_dash_or_marker(self):
+        result = _clean_content_list(["+ słowa Chrystusa", "słowa Ewangelisty", "tekst"])
+        assert result == ["tekst"]
+
+    def test_headline_mentioning_slowa_chrystusa_is_kept(self):
+        # 30 Nov (St Andrew), Rz 10,9-18: the headline was dropped as if it
+        # were the Passion legend, shifting the first paragraph into bold
+        content = [
+            "PIERWSZE CZYTANIE",
+            "Rz 10,9-18",
+            "Wiara rodzi się ze słowa Chrystusa",
+            "Czytanie z Listu świętego Pawła Apostoła do Rzymian",
+            "Przeto wiara rodzi się z tego, co się słyszy, tym zaś, co się słyszy, jest słowo Chrystusa.",
+        ]
+        assert _clean_content_list(list(content)) == content
+
     def test_judasz_header_removed_but_scripture_kept(self):
         content = [
             "Judasz",
