@@ -532,7 +532,7 @@ document.getElementById('generate-cover-btn').onclick = async function() {
     document.getElementById('cover-preview').style.display = 'none';
 
     try {
-        const result = await eel.generate_cover_grid(thedate, prompt)();
+        const result = await eel.generate_cover_grid(thedate, prompt, selectedReadingName)();
 
         if (result.error) {
             showStatus('Error: ' + result.error, 'error');
@@ -641,7 +641,8 @@ function historyLabel(item) {
         return `<strong>#${item.id} · grid</strong>${escapeHtml(origin)}` +
                (picked ? `<br>picked: ${escapeHtml(picked)}` : '');
     }
-    return `<strong>#${item.id}</strong>${escapeHtml(item.variant)} from grid #${item.grid}`;
+    return `<strong>#${item.id}</strong>${escapeHtml(item.variant)} from grid #${item.grid}` +
+           (item.reading ? `<br>${escapeHtml(item.reading)}` : '');
 }
 
 function setHistoryButtonsDisabled(disabled) {
@@ -878,6 +879,49 @@ async function initPublishPlatforms() {
 
 document.addEventListener('DOMContentLoaded', initPublishPlatforms);
 
+// Which Polish reading tab is open: its text is the caption that gets posted
+function captionReadingName() {
+    const active = document.querySelector('.reading-tab.active');
+    return active ? active.textContent.trim() : '';
+}
+
+// Checks before posting. Missing graphics stop the publish; a cover made from
+// a different reading than the caption asks for confirmation. Returns true to go on.
+async function checkPostBeforePublish(thedate) {
+    const check = await eel.get_publish_check(thedate)();
+
+    const missing = [];
+    if (!check.cover) missing.push('• no cover image — generate one, or pick one under "Images for this day"');
+    if (!check.reading_images) missing.push('• no reading graphics — tap Create post');
+    if (missing.length) {
+        showPublishStatus(`Can't publish ${thedate} yet:\n` + missing.join('\n'), 'error');
+        playNotificationSound('error');
+        return false;
+    }
+
+    // The cover's own reading is recorded when it's generated; for older
+    // covers fall back to the reading chosen in the cover dropdown.
+    const coverReading = check.cover_reading || selectedReadingName;
+    const captionReading = captionReadingName();
+    const source = check.cover_reading ? 'The cover was made from' : 'The cover dropdown is set to';
+
+    let warning = '';
+    if (!captionReading) {
+        warning = 'No reading is open in the Polish tabs, so the caption may be empty ' +
+                  'and I can\'t check it matches the cover. Tap Load Readings first.';
+    } else if (!coverReading) {
+        warning = `I can't tell which reading the cover was made from (it was made before this check existed ` +
+                  `and no reading is chosen in the cover dropdown).\nCaption: ${captionReading}.`;
+    } else if (coverReading !== captionReading) {
+        warning = `${source} ${coverReading},\nbut the caption (Polish tab) is ${captionReading}.`;
+    }
+    if (warning && !confirm(warning + '\n\nPublish anyway?')) {
+        showPublishStatus('Not published. ' + warning.replace(/\n/g, ' '), 'warning');
+        return false;
+    }
+    return true;
+}
+
 document.querySelector(".publish").onclick = async function() {
     const button = this;
     const thedate = document.getElementById('input_date').value;
@@ -892,6 +936,8 @@ document.querySelector(".publish").onclick = async function() {
 
     button.disabled = true;
     try {
+        if (!(await checkPostBeforePublish(thedate))) return;
+
         // No platform has an undo, so publishing a date twice needs a yes
         const status = await eel.get_publish_status(thedate)();
         const already = platforms.filter(p => status[p]);

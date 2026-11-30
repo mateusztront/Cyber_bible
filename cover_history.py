@@ -14,10 +14,11 @@ Items (history.json "items", oldest first):
 
     grid:  {"id", "type": "grid", "created_at", "prompt", "source": "prompt" |
             "subtle" | "strong", "parent": <image id varied> | None,
+            "reading": "EWANGELIA" (reading the prompt came from; "" if unknown),
             "message_id", "buttons": {"U1": custom_id, ...}, "file",
             "picked": {"U2": <image id>, ...}}
     image: {"id", "type": "image", "created_at", "prompt", "grid": <grid id>,
-            "variant": "U2", "message_id", "vary": {"subtle": custom_id,
+            "variant": "U2", "reading" (from its grid), "message_id", "vary": {"subtle": custom_id,
             "strong": custom_id}, "file"}
 
 The cover itself stays where publishing looks for it: web/<date>/mateusztront.jpg.
@@ -111,8 +112,12 @@ def add_grid(
     download: Downloader,
     source: str = "prompt",
     parent: Optional[int] = None,
+    reading: str = "",
 ) -> dict:
-    """Record a new grid (a fresh prompt, or a variation of image `parent`)."""
+    """
+    Record a new grid (a fresh prompt, or a variation of image `parent`).
+    `reading` is the reading the prompt was made from (e.g. "EWANGELIA").
+    """
     url = _first_attachment_url(message)
     data = load(web_dir, thedate)
     item_id = _next_id(data)
@@ -125,6 +130,7 @@ def add_grid(
         "prompt": prompt,
         "source": source,
         "parent": parent,
+        "reading": reading,
         "message_id": message.get("id", ""),
         "buttons": upscale_buttons,
         "file": filename,
@@ -165,6 +171,7 @@ def add_image(
         "prompt": grid.get("prompt", ""),
         "grid": grid["id"],
         "variant": variant,
+        "reading": grid.get("reading", ""),
         "message_id": message.get("id", ""),
         "vary": vary_buttons,
         "file": filename,
@@ -205,7 +212,17 @@ def view(web_dir: Path, thedate: str) -> dict:
         else:
             entry["can_vary"] = {k: bool(item.get("vary", {}).get(k)) for k in ("subtle", "strong")}
         items.append(entry)
-    return {"items": items, "cover": data.get("cover")}
+    return {"items": items, "cover": data.get("cover"), "cover_reading": cover_reading(data)}
+
+
+def cover_reading(data: dict) -> str:
+    """Reading the current cover was made from, or "" if unknown (older covers)."""
+    if not data.get("cover"):
+        return ""
+    try:
+        return get_item(data, data["cover"], "image").get("reading", "")
+    except HistoryError:
+        return ""
 
 
 def prune_before(web_dir: Path, published_date: str) -> List[str]:

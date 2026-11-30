@@ -168,7 +168,7 @@ class TestHistoryStore:
             cover_history.set_cover(tmp_path, DAY, g["id"])
 
     def test_empty_and_unreadable_history(self, tmp_path):
-        assert cover_history.view(tmp_path, DAY) == {"items": [], "cover": None}
+        assert cover_history.view(tmp_path, DAY) == {"items": [], "cover": None, "cover_reading": ""}
         folder = tmp_path / DAY / "_cover_history"
         folder.mkdir(parents=True)
         (folder / "history.json").write_text("{broken")
@@ -307,3 +307,53 @@ class TestPruneOnPublish:
             cg.publish(DAY, "caption")
         paths = client.album_upload.call_args.kwargs["paths"]
         assert len(paths) == 2 and not any("_cover_history" in p for p in paths)
+
+
+# =============================================================================
+# Publish check: cover, reading graphics, which reading the cover came from
+# =============================================================================
+
+
+class TestPublishCheck:
+    @pytest.fixture
+    def mj(self, tmp_path):
+        fake = FakeMJ()
+        with patch.object(cg, "MidjourneyWrapper", return_value=fake), patch.object(cg, "WEB_DIR", tmp_path):
+            yield fake
+
+    def test_empty_day(self, mj):
+        assert cg.get_publish_check(DAY) == {"cover": False, "reading_images": 0, "cover_reading": ""}
+
+    def test_reading_follows_the_chain(self, mj, tmp_path):
+        grid = cg.generate_cover_grid(DAY, PROMPT, "EWANGELIA")
+        cg.upscale_cover(DAY, grid["message_id"], grid["buttons"]["U1"])
+        varied = cg.vary_cover(DAY, 2, "subtle")
+        cg.upscale_cover(DAY, varied["message_id"], varied["buttons"]["U2"])
+        (tmp_path / DAY / "EWANGELIA1.jpg").write_bytes(b"x")
+        (tmp_path / DAY / "PSALM RESPONSORYJNY.jpg").write_bytes(b"x")
+
+        assert cg.get_publish_check(DAY) == {"cover": True, "reading_images": 2, "cover_reading": "EWANGELIA"}
+        assert cg.get_cover_history(DAY)["items"][0]["reading"] == "EWANGELIA"
+
+    def test_cover_reading_follows_use_as_cover(self, mj):
+        g1 = cg.generate_cover_grid(DAY, PROMPT, "PIERWSZE CZYTANIE")
+        cg.upscale_cover(DAY, g1["message_id"], g1["buttons"]["U1"])      # #2
+        g3 = cg.generate_cover_grid(DAY, "another", "EWANGELIA")
+        cg.upscale_cover(DAY, g3["message_id"], g3["buttons"]["U1"])      # #4
+        assert cg.get_publish_check(DAY)["cover_reading"] == "EWANGELIA"
+        cg.use_history_cover(DAY, 2)
+        assert cg.get_publish_check(DAY)["cover_reading"] == "PIERWSZE CZYTANIE"
+
+    def test_cover_without_history_and_published_cover(self, mj, tmp_path):
+        day = tmp_path / DAY
+        day.mkdir()
+        (day / "cover.jpg").write_bytes(b"x")  # what publishing leaves behind
+        assert cg.get_publish_check(DAY) == {"cover": True, "reading_images": 0, "cover_reading": ""}
+
+    def test_vigil_counts_graphics_from_order_file(self, mj, tmp_path):
+        day = tmp_path / DAY
+        day.mkdir()
+        (day / "mateusztront.jpg").write_bytes(b"x")
+        (day / "a.jpg").write_bytes(b"x")
+        (day / "_order.txt").write_text("a.jpg\nmissing.jpg\n", encoding="utf-8")
+        assert cg.get_publish_check(DAY)["reading_images"] == 1

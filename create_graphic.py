@@ -2396,10 +2396,12 @@ def _grid_reply(thedate: str, grid: dict) -> dict:
 
 
 @eel.expose
-def generate_cover_grid(thedate: str, prompt: str) -> dict:
+def generate_cover_grid(thedate: str, prompt: str, reading_name: str = "") -> dict:
     """
     Generate a 4-image grid from a prompt (starts a new chain in the day's
     history). Returns grid_id, grid_url, message_id and the U1-U4 buttons.
+    reading_name: the reading the prompt was made from, kept so Publish can
+    check the cover matches the caption's reading.
     """
     try:
         logger.info(f"Generating grid for {thedate} with prompt: {prompt[:50]}...")
@@ -2408,7 +2410,7 @@ def generate_cover_grid(thedate: str, prompt: str) -> dict:
         grid = cover_history.add_grid(
             WEB_DIR, thedate, result, prompt,
             extract_upscale_buttons(result.get("components", [])),
-            download=mj.download, source="prompt",
+            download=mj.download, source="prompt", reading=reading_name or "",
         )
         logger.info(f"Grid #{grid['id']} saved for {thedate}")
         return _grid_reply(thedate, grid)
@@ -2469,6 +2471,7 @@ def vary_cover(thedate: str, image_id: int, strength: str) -> dict:
             WEB_DIR, thedate, result, image.get("prompt", ""),
             extract_upscale_buttons(result.get("components", [])),
             download=mj.download, source=strength, parent=image["id"],
+            reading=image.get("reading", ""),
         )
         logger.info(f"Grid #{grid['id']} = Vary ({strength}) of #{image_id}")
         return _grid_reply(thedate, grid)
@@ -2485,6 +2488,33 @@ def get_cover_history(thedate: str) -> dict:
     except Exception as e:
         logger.error(f"Failed to read cover history: {e}")
         return {"items": [], "cover": None, "error": str(e)}
+
+
+@eel.expose
+def get_publish_check(thedate: str) -> dict:
+    """
+    What Publish checks before posting: is there a cover, how many reading
+    graphics are there, and which reading the cover was made from ("" if
+    unknown, e.g. a cover made before readings were recorded).
+    """
+    working_path = WEB_DIR / thedate
+    result = {"cover": False, "reading_images": 0, "cover_reading": ""}
+    if not working_path.is_dir():
+        return result
+    images = [f for f in os.listdir(working_path) if f.lower().endswith((".jpg", ".webp", ".png", ".jpeg"))]
+    is_reading = lambda f: any(p in f for p in READING_PREFIXES)
+    result["cover"] = any(not is_reading(f) for f in images)
+    order_file = working_path / "_order.txt"
+    if order_file.exists():  # Easter Vigil: graphics listed by draw_post()
+        names = [n for n in order_file.read_text(encoding="utf-8").splitlines() if n.strip()]
+        result["reading_images"] = sum((working_path / n).exists() for n in names)
+    else:
+        result["reading_images"] = sum(is_reading(f) for f in images)
+    try:
+        result["cover_reading"] = cover_history.cover_reading(cover_history.load(WEB_DIR, thedate))
+    except Exception as e:
+        logger.warning(f"Could not read cover history for {thedate}: {e}")
+    return result
 
 
 @eel.expose
