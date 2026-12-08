@@ -428,9 +428,23 @@ document.getElementById('reading-select').onchange = async function() {
         const englishText = await eel.get_english_reading_text(thedate, selectedReadingName, firstReadingChoice())();
 
         if (englishText && !englishText.startsWith('Error') && !englishText.startsWith('Could not')) {
-            document.getElementById('midjourney-prompt').value = englishText + ' --ar 1:1';
+            // The Bible text can contain words Midjourney refuses (8 Dec, Lk 1:27:
+            // "to a virgin"), so swap those right away and say so
+            let promptText = englishText + ' --ar 1:1';
+            let note = '';
+            try {
+                const check = await eel.check_cover_prompt(promptText)();
+                if (check.risky && check.risky.length) {
+                    const fixed = check.risky.filter(w => !new RegExp(`\\b${w}\\b`, 'i').test(check.suggestion));
+                    const left = check.risky.filter(w => !fixed.includes(w));
+                    promptText = check.suggestion;
+                    if (fixed.length) note += ` Replaced ${fixed.map(w => `"${w}"`).join(', ')}, which Midjourney often refuses.`;
+                    if (left.length) note += ` Reword ${left.map(w => `"${w}"`).join(', ')}: Midjourney often refuses it.`;
+                }
+            } catch (e) { /* the check is only a help */ }
+            document.getElementById('midjourney-prompt').value = promptText;
             document.getElementById('generate-cover-btn').disabled = false;
-            showStatus(`Selected: ${selectedReadingName} - English text loaded for editing`, 'success');
+            showStatus(`Selected: ${selectedReadingName} - English text loaded for editing.${note}`, note ? 'warning' : 'success');
         } else {
             document.getElementById('midjourney-prompt').value = '';
             showStatus(`${selectedReadingName}: ${englishText}`, 'warning');
