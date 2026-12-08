@@ -51,6 +51,8 @@ from login import login_user
 import social
 from midjourney_wrapper import MidjourneyWrapper, extract_upscale_buttons, extract_vary_buttons
 import cover_history
+from libs.midjourney.midjourney_api import PromptNotStarted
+from prompt_generator import find_risky_words, suggest_safer_prompt
 from prompt_generator import generate_midjourney_prompt, generate_prompt_variations
 
 logger = logging.getLogger(__name__)
@@ -2414,9 +2416,25 @@ def generate_cover_grid(thedate: str, prompt: str, reading_name: str = "") -> di
         )
         logger.info(f"Grid #{grid['id']} saved for {thedate}")
         return _grid_reply(thedate, grid)
+    except PromptNotStarted as e:
+        msg = str(e)
+        risky = find_risky_words(prompt)
+        if risky:
+            msg += " Words in this prompt it often refuses: " + ", ".join(f"'{w}'" for w in risky) + "."
+        logger.error(f"Failed to generate grid: {msg}")
+        return {"error": msg, "refused": True}
     except Exception as e:
         logger.error(f"Failed to generate grid: {e}")
         return {"error": str(e)}
+
+
+@eel.expose
+def check_cover_prompt(prompt: str) -> dict:
+    """
+    Words in the prompt Midjourney may refuse, and the prompt with the ones
+    that have a safe replacement swapped (same as the prompt if none have).
+    """
+    return {"risky": find_risky_words(prompt), "suggestion": suggest_safer_prompt(prompt)}
 
 
 @eel.expose

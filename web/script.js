@@ -509,9 +509,32 @@ document.getElementById('generate-variations-btn').onclick = async function() {
 let currentGridData = null;
 
 // Generate cover grid (shows 4 images for selection)
+// Midjourney refuses some words (e.g. "virgin") with a notice only visible in
+// Discord, so warn before sending. Returns the prompt to send, or null to stop.
+async function reviewPromptForMidjourney(prompt) {
+    let check;
+    try {
+        check = await eel.check_cover_prompt(prompt)();
+    } catch (e) {
+        return prompt;  // the check is only a help; never block on it
+    }
+    if (!check.risky || !check.risky.length) return prompt;
+
+    const words = check.risky.map(w => `"${w}"`).join(', ');
+    const canFix = check.suggestion && check.suggestion !== prompt;
+    if (canFix) {
+        if (confirm(`Midjourney often refuses ${words}.\n\nOK = send it with safer words:\n${check.suggestion}\n\nCancel = keep my prompt`)) {
+            document.getElementById('midjourney-prompt').value = check.suggestion;
+            return check.suggestion;
+        }
+        return confirm('Send your prompt unchanged? Midjourney may refuse it.') ? prompt : null;
+    }
+    return confirm(`Midjourney often refuses ${words}. Rewording it is safer.\n\nSend anyway?`) ? prompt : null;
+}
+
 document.getElementById('generate-cover-btn').onclick = async function() {
     const thedate = document.getElementById('input_date').value;
-    const prompt = document.getElementById('midjourney-prompt').value.trim();
+    let prompt = document.getElementById('midjourney-prompt').value.trim();
 
     if (!thedate) {
         showStatus('Please select a date first.', 'warning');
@@ -520,6 +543,12 @@ document.getElementById('generate-cover-btn').onclick = async function() {
 
     if (!prompt) {
         showStatus('Please generate or enter a prompt first.', 'warning');
+        return;
+    }
+
+    prompt = await reviewPromptForMidjourney(prompt);
+    if (!prompt) {
+        showStatus('Not sent. Edit the prompt and try again.', 'info');
         return;
     }
 

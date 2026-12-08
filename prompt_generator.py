@@ -7,7 +7,8 @@ User can edit the generated prompt before sending to Midjourney.
 
 import logging
 import random
-from typing import List, Optional
+import re
+from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,55 @@ ATMOSPHERE_TEMPLATES = [
     "ethereal clouds, celestial, transcendent",
 ]
 
+# Words Midjourney's filter is known to refuse (it publishes no list; these come
+# from users' reports and are the ones that turn up in Bible scenes). A refused
+# prompt gets a notice only the user sees in Discord, so the app hears nothing
+# and the generation just never starts. Value: a safer word to offer, or None.
+RISKY_PROMPT_WORDS: Dict[str, Optional[str]] = {
+    "virgin": "maiden",
+    "virgins": "maidens",
+    "blood": "crimson",
+    "bloody": "crimson",
+    "bleeding": None,
+    "naked": None,
+    "nude": None,
+    "kill": None,
+    "killed": None,
+    "killing": None,
+    "slaughter": None,
+    "corpse": None,
+    "torture": None,
+    "gore": None,
+}
+_RISKY_RE = re.compile(r"\b(" + "|".join(RISKY_PROMPT_WORDS) + r")\b", re.IGNORECASE)
+
+
+def find_risky_words(prompt: str) -> List[str]:
+    """Words in the prompt that Midjourney may refuse, lowercased, in order, no repeats."""
+    found = []
+    for match in _RISKY_RE.finditer(prompt or ""):
+        word = match.group(1).lower()
+        if word not in found:
+            found.append(word)
+    return found
+
+
+def suggest_safer_prompt(prompt: str) -> str:
+    """The prompt with risky words that have a safe replacement swapped (case kept)."""
+    def swap(match: "re.Match") -> str:
+        word = match.group(1)
+        replacement = RISKY_PROMPT_WORDS.get(word.lower())
+        if not replacement:
+            return word
+        if word.isupper():
+            return replacement.upper()
+        if word[0].isupper():
+            return replacement.capitalize()
+        return replacement
+
+    return _RISKY_RE.sub(swap, prompt or "")
+
+
 # Base prompt structure
 BASE_PROMPT_TEMPLATE = "{subject}, {style}, {atmosphere}, sacred Catholic liturgical art --ar 1:1"
 
@@ -44,8 +94,9 @@ def extract_theme_keywords(reading_text: str) -> List[str]:
         # People
         "Jezus": "Jesus Christ",
         "Chrystus": "Christ",
-        "Maryja": "Virgin Mary",
-        "Maria": "Virgin Mary",
+        # Not "Virgin Mary": Midjourney's filter may refuse "virgin"
+        "Maryja": "Mary, Mother of Jesus",
+        "Maria": "Mary, Mother of Jesus",
         "apostoł": "apostle",
         "uczni": "disciples",
         "prorok": "prophet",

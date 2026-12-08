@@ -18,6 +18,10 @@ import requests
 logger = logging.getLogger(__name__)
 
 
+class PromptNotStarted(TimeoutError):
+    """Midjourney never posted anything for the prompt: almost always a refused prompt."""
+
+
 class MidjourneyApi:
     """
     Client for interacting with Midjourney via Discord API.
@@ -54,7 +58,9 @@ class MidjourneyApi:
             "Content-Type": "application/json",
         }
 
-    def imagine(self, prompt: str, timeout: int = 120, poll_interval: int = 10) -> dict:
+    def imagine(
+        self, prompt: str, timeout: int = 120, poll_interval: int = 10, start_timeout: int = 75
+    ) -> dict:
         """
         Send /imagine command and wait for the 4-image grid result.
 
@@ -74,20 +80,37 @@ class MidjourneyApi:
         # Send the /imagine command
         self._send_imagine_command(prompt)
 
-        # Wait for generation to complete
+        # Wait for generation to complete. Midjourney posts a message with the
+        # prompt within seconds of accepting it (even "Waiting to start" when
+        # queued), so none after start_timeout means it refused the prompt:
+        # that notice is ephemeral, visible only to the user in Discord.
+        started = False
         while time.time() - start_timestamp < timeout:
             time.sleep(poll_interval)
 
             try:
                 # Use prompt-matching verification to get correct image
                 result = self._get_matching_midjourney_message(prompt, start_timestamp)
-                if result and self._is_generation_complete(result):
-                    logger.info("Image generation complete")
-                    return result
+                if result:
+                    started = True
+                    if self._is_generation_complete(result):
+                        logger.info("Image generation complete")
+                        return result
             except Exception as e:
                 logger.warning(f"Error checking status: {e}")
 
-        raise TimeoutError(f"Image generation timed out after {timeout}s")
+            if not started and time.time() - start_timestamp >= start_timeout:
+                raise PromptNotStarted(
+                    f"Midjourney didn't start this prompt within {start_timeout}s. It most likely "
+                    "refused it: its notice is only visible to you in Discord, in the Midjourney channel."
+                )
+
+        if not started:
+            raise PromptNotStarted(
+                f"Midjourney didn't start this prompt within {timeout}s. It most likely refused it: "
+                "its notice is only visible to you in Discord, in the Midjourney channel."
+            )
+        raise TimeoutError(f"Midjourney started the image but didn't finish within {timeout}s")
 
     def upscale(self, message_id: str, custom_id: str, timeout: int = 90) -> dict:
         """
