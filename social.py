@@ -81,6 +81,85 @@ def publish_facebook(paths: Sequence[Path], message: str) -> str:
     return post_id
 
 
+def facebook_post_url(post_id: Optional[str]) -> str:
+    """Link to a Page post from its id ("<page-id>_<post-id>")."""
+    return f"https://www.facebook.com/{post_id}" if post_id else ""
+
+
+def _tiny_jpeg() -> bytes:
+    from io import BytesIO
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (64, 64), (240, 230, 210)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def check_facebook() -> dict:
+    """
+    Test the Facebook setup without posting anything: keys present, token
+    accepted and belonging to the Page, and the Page accepting a photo upload.
+    The test photo is uploaded unpublished (never shown) and deleted again;
+    Facebook would drop it after ~24 h anyway.
+
+    Returns {"ok": bool, "steps": [{"name", "ok", "detail"}]}; steps stop at
+    the first failure, whose detail says what to fix.
+    """
+    steps = []
+
+    def step(name: str, ok: bool, detail: str) -> dict:
+        steps.append({"name": name, "ok": ok, "detail": detail})
+        return {"ok": all(s["ok"] for s in steps), "steps": steps}
+
+    if not config.FACEBOOK_PAGE_ID or not config.FACEBOOK_PAGE_TOKEN:
+        missing = [n for n, v in (("FACEBOOK_PAGE_ID", config.FACEBOOK_PAGE_ID),
+                                  ("FACEBOOK_PAGE_TOKEN", config.FACEBOOK_PAGE_TOKEN)) if not v]
+        return step("Keys in .env", False,
+                    f"{' and '.join(missing)} not set. Add to .env on the server, then restart the app "
+                    "(docker compose up -d).")
+    step("Keys in .env", True, f"Page id {config.FACEBOOK_PAGE_ID}")
+
+    base = f"{GRAPH_URL}/{config.FACEBOOK_GRAPH_VERSION}"
+    token = config.FACEBOOK_PAGE_TOKEN
+    try:
+        me = requests.get(f"{base}/me", params={"fields": "id,name", "access_token": token},
+                          timeout=REQUEST_TIMEOUT)
+    except requests.RequestException as e:
+        return step("Token", False, f"Couldn't reach Facebook: {e}")
+    if me.status_code != 200:
+        return step("Token", False,
+                    f"Facebook rejected the token: {_graph_error(me)}. Make a new Page token (README, steps 2-5).")
+    who = me.json()
+    if str(who.get("id")) != str(config.FACEBOOK_PAGE_ID):
+        return step("Token", False,
+                    f"The token belongs to \"{who.get('name')}\" (id {who.get('id')}), not to Page "
+                    f"{config.FACEBOOK_PAGE_ID}. Use the Page's own access_token from GET me/accounts "
+                    "(README step 4), and check FACEBOOK_PAGE_ID.")
+    step("Token", True, f"Page token for \"{who.get('name')}\"")
+
+    try:
+        upload = requests.post(
+            f"{base}/{config.FACEBOOK_PAGE_ID}/photos",
+            data={"published": "false", "access_token": token},
+            files={"source": ("check.jpg", _tiny_jpeg(), "image/jpeg")},
+            timeout=REQUEST_TIMEOUT,
+        )
+    except requests.RequestException as e:
+        return step("Photo upload", False, f"Couldn't reach Facebook: {e}")
+    if upload.status_code != 200 or "id" not in upload.json():
+        return step("Photo upload", False,
+                    f"Facebook refused a test upload: {_graph_error(upload)}. The token needs the "
+                    "pages_manage_posts permission (README step 2), and you must be the Page's admin.")
+    photo_id = upload.json()["id"]
+    try:
+        requests.delete(f"{base}/{photo_id}", params={"access_token": token}, timeout=REQUEST_TIMEOUT)
+    except requests.RequestException:
+        pass  # unpublished: Facebook deletes it after ~24 h anyway
+    return step("Photo upload", True,
+                "Facebook accepts photos for this Page (test photo was never published). If posts still "
+                "don't show up for others, switch the Meta app to Live mode (README step 6).")
+
+
 # =============================================================================
 # X
 # =============================================================================

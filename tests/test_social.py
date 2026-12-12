@@ -286,3 +286,99 @@ class TestMultiPlatformPublish:
 
         monkeypatch.setattr(config, "X_API_KEY", "")
         assert get_publish_platforms() == {"instagram": True, "facebook": True, "x": False}
+
+
+# =============================================================================
+# Facebook setup check and the per-date publish report
+# =============================================================================
+
+
+GRAPH = "https://graph.facebook.com/v26.0"
+
+
+class TestCheckFacebook:
+    def test_missing_keys(self, monkeypatch):
+        monkeypatch.setattr(config, "FACEBOOK_PAGE_ID", "PAGE1")
+        monkeypatch.setattr(config, "FACEBOOK_PAGE_TOKEN", "")
+        result = social.check_facebook()
+        assert not result["ok"]
+        assert "FACEBOOK_PAGE_TOKEN not set" in result["steps"][-1]["detail"]
+
+    @responses.activate
+    def test_expired_token(self, fb_config):
+        responses.get(f"{GRAPH}/me", status=400,
+                      json={"error": {"message": "Error validating access token: Session has expired"}})
+        result = social.check_facebook()
+        assert not result["ok"]
+        assert "Session has expired" in result["steps"][-1]["detail"]
+        assert result["steps"][-1]["name"] == "Token"
+
+    @responses.activate
+    def test_user_token_instead_of_page_token(self, fb_config):
+        responses.get(f"{GRAPH}/me", json={"id": "USER9", "name": "Mateusz"})
+        result = social.check_facebook()
+        assert not result["ok"]
+        assert "belongs to \"Mateusz\"" in result["steps"][-1]["detail"]
+        assert "me/accounts" in result["steps"][-1]["detail"]
+
+    @responses.activate
+    def test_missing_permission(self, fb_config):
+        responses.get(f"{GRAPH}/me", json={"id": "PAGE1", "name": "Cyfrowa Biblia"})
+        responses.post(f"{FB_BASE}/photos", status=403,
+                       json={"error": {"message": "(#200) The permission(s) pages_manage_posts are not available"}})
+        result = social.check_facebook()
+        assert not result["ok"]
+        assert "pages_manage_posts" in result["steps"][-1]["detail"]
+
+    @responses.activate
+    def test_all_good_uploads_unpublished_and_deletes(self, fb_config):
+        responses.get(f"{GRAPH}/me", json={"id": "PAGE1", "name": "Cyfrowa Biblia"})
+        responses.post(f"{FB_BASE}/photos", json={"id": "PH1"})
+        responses.delete(f"{GRAPH}/PH1", json={"success": True})
+        result = social.check_facebook()
+        assert result["ok"]
+        assert [s["name"] for s in result["steps"]] == ["Keys in .env", "Token", "Photo upload"]
+        upload = responses.calls[1].request
+        assert b"published" in upload.body and b"false" in upload.body
+        assert responses.calls[2].request.method == "DELETE"
+
+
+class TestPublishReport:
+    def test_failure_is_kept_and_success_links_to_post(self, tmp_path):
+        from create_graphic import get_publish_report
+
+        post_dir = TestMultiPlatformPublish._post_dir(tmp_path)
+        fb = MagicMock(side_effect=social.PublishError("(#200) Permissions error"))
+        helper = TestMultiPlatformPublish()
+        helper._publish(tmp_path, ["instagram", "facebook"], fb=fb)
+
+        with patch("create_graphic.WEB_DIR", tmp_path):
+            report = get_publish_report(THEDATE)
+        assert report["instagram"]["url"] == "https://www.instagram.com/p/IGCODE/"
+        assert report["instagram"]["last_attempt"]["ok"] is True
+        assert "published_at" not in report["facebook"]
+        assert report["facebook"]["last_attempt"]["error"] == "Failed to publish: (#200) Permissions error"
+
+        # Retrying Facebook alone succeeds and links to the post
+        helper._publish(tmp_path, ["facebook"], fb=MagicMock(return_value="PAGE1_77"))
+        with patch("create_graphic.WEB_DIR", tmp_path):
+            report = get_publish_report(THEDATE)
+        assert report["facebook"]["url"] == "https://www.facebook.com/PAGE1_77"
+        assert report["facebook"]["last_attempt"]["ok"] is True
+        # The failed attempt didn't make the date look published on Facebook before
+        assert json.loads((post_dir / "_published.json").read_text())["platforms"]["instagram"]["id"] == "IGCODE"
+
+    def test_empty_day(self, tmp_path):
+        from create_graphic import get_publish_report
+
+        with patch("create_graphic.WEB_DIR", tmp_path):
+            assert get_publish_report(THEDATE) == {}
+
+    def test_failed_first_attempt_does_not_block_publishing(self, tmp_path):
+        from create_graphic import get_publish_status
+
+        TestMultiPlatformPublish._post_dir(tmp_path)
+        helper = TestMultiPlatformPublish()
+        helper._publish(tmp_path, ["facebook"], fb=MagicMock(side_effect=social.PublishError("boom")))
+        with patch("create_graphic.WEB_DIR", tmp_path):
+            assert get_publish_status(THEDATE) == {}  # not "already published"

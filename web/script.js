@@ -404,6 +404,7 @@ function shiftDate(days) {
     input.value = current.toISOString().slice(0, 10);
     hideFirstReadingChoice();
     refreshCoverHistory();
+    refreshPublishReport();
 }
 document.getElementById('prev-date-btn').onclick = () => shiftDate(-1);
 document.getElementById('next-date-btn').onclick = () => shiftDate(1);
@@ -892,9 +893,13 @@ function listPlatforms(platforms) {
     return names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
 }
 
+// Saved as {selected, available}: a platform that becomes available later
+// (keys added to .env) starts ticked, instead of staying unticked because it
+// wasn't ticked back when it couldn't be.
 function savePlatformSelection() {
     try {
-        localStorage.setItem(PLATFORMS_STORAGE_KEY, JSON.stringify(selectedPlatforms()));
+        const available = platformCheckboxes().filter(cb => !cb.disabled).map(cb => cb.value);
+        localStorage.setItem(PLATFORMS_STORAGE_KEY, JSON.stringify({ selected: selectedPlatforms(), available }));
     } catch (e) { /* storage unavailable: the choice just isn't remembered */ }
 }
 
@@ -910,15 +915,98 @@ async function initPublishPlatforms() {
     } catch (e) {
         console.warn('Could not check which platforms are set up:', e);
     }
+    // Older saves were a plain list of ticked platforms
+    const savedSelected = Array.isArray(saved) ? saved : (saved && saved.selected);
+    const savedAvailable = (saved && !Array.isArray(saved) && saved.available) || null;
+
     platformCheckboxes().forEach(cb => {
         const ok = Boolean(available[cb.value]);
         cb.disabled = !ok;
-        cb.parentElement.classList.toggle('unavailable', !ok);
-        cb.parentElement.title = ok ? '' : 'Not set up — add its keys to .env on the server';
-        cb.checked = ok && (Array.isArray(saved) ? saved.includes(cb.value) : true);
+        const label = cb.parentElement;
+        label.classList.toggle('unavailable', !ok);
+        // Phones show no tooltips, so say it next to the box
+        let note = label.querySelector('.platform-note');
+        if (!ok && !note) {
+            note = document.createElement('span');
+            note.className = 'platform-note';
+            note.textContent = ' (not set up)';
+            label.appendChild(note);
+        } else if (ok && note) {
+            note.remove();
+        }
+        const newlyAvailable = ok && Array.isArray(savedAvailable) && !savedAvailable.includes(cb.value);
+        cb.checked = ok && (!Array.isArray(savedSelected) || savedSelected.includes(cb.value) || newlyAvailable);
         cb.onchange = savePlatformSelection;
     });
+    savePlatformSelection();
 }
+
+function formatReportTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return iso || '';
+    return d.toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+// Per platform for the selected date: published (with a link) or the last failure
+async function refreshPublishReport(thedate) {
+    thedate = thedate || document.getElementById('input_date').value;
+    const box = document.getElementById('publish-report');
+    if (!thedate) { box.innerHTML = ''; return; }
+    let report;
+    try {
+        report = await eel.get_publish_report(thedate)();
+    } catch (e) {
+        return;
+    }
+    if (thedate !== document.getElementById('input_date').value) return;
+    box.innerHTML = '';
+    ['instagram', 'facebook', 'x'].forEach(platform => {
+        const entry = report[platform];
+        if (!entry) return;
+        const line = document.createElement('div');
+        const attempt = entry.last_attempt;
+        if (entry.published_at) {
+            line.className = 'ok';
+            line.textContent = `✓ ${PLATFORM_LABELS[platform]}: published ${formatReportTime(entry.published_at)}`;
+            if (entry.url) {
+                const a = document.createElement('a');
+                a.href = entry.url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.textContent = ' · open';
+                line.appendChild(a);
+            }
+            if (attempt && !attempt.ok) {
+                line.appendChild(document.createTextNode(
+                    ` (last retry ${formatReportTime(attempt.at)} failed: ${attempt.error})`));
+            }
+        } else if (attempt && !attempt.ok) {
+            line.className = 'failed';
+            line.textContent = `✗ ${PLATFORM_LABELS[platform]}: failed ${formatReportTime(attempt.at)} — ${attempt.error}`;
+        } else {
+            return;
+        }
+        box.appendChild(line);
+    });
+}
+
+document.getElementById('check-facebook-btn').onclick = async function() {
+    this.disabled = true;
+    showPublishStatus('Checking Facebook… nothing will be posted.', 'info');
+    try {
+        const result = await eel.check_facebook()();
+        const lines = result.steps.map(s => `${s.ok ? '✓' : '✗'} ${s.name}: ${s.detail}`).join('\n');
+        showPublishStatus((result.ok ? 'Facebook is set up:\n' : 'Facebook problem:\n') + lines,
+                          result.ok ? 'success' : 'error');
+    } catch (error) {
+        showPublishStatus('Facebook check failed: ' + ((error && error.message) || error), 'error');
+    } finally {
+        this.disabled = false;
+    }
+};
+
+document.getElementById('input_date').addEventListener('change', () => refreshPublishReport());
+document.addEventListener('DOMContentLoaded', () => setTimeout(() => refreshPublishReport(), 0));
 
 document.addEventListener('DOMContentLoaded', initPublishPlatforms);
 
@@ -1023,6 +1111,7 @@ document.querySelector(".publish").onclick = async function() {
             ok ? 'success' : (partial ? 'warning' : 'error')
         );
         playNotificationSound(ok ? 'complete' : 'error');
+        refreshPublishReport(thedate);
     } catch (error) {
         console.error('Error publishing:', error);
         showPublishStatus('Error publishing: ' + (error.errorText || error.message || error), 'error');

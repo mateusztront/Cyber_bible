@@ -1894,6 +1894,9 @@ Grafika wykonana za pomocą sztucznej inteligencji.
 # entry per platform; the top-level published_at/media_code are Instagram's,
 # as in markers written before Facebook and X were added.
 PUBLISHED_MARKER = "_published.json"
+# Last publish attempt per platform, failed or not, so the reason for a failure
+# can be seen later. Separate from the marker: a failure must not create it.
+ATTEMPTS_FILE = "_publish_attempts.json"
 
 PLATFORMS = ("instagram", "facebook", "x")
 PLATFORM_LABELS = {"instagram": "Instagram", "facebook": "Facebook", "x": "X"}
@@ -1960,6 +1963,78 @@ def get_publish_result(request_id: str) -> Dict[str, str]:
     if msg is None:
         return {"state": "running"}
     return {"state": "done", "message": msg}
+
+
+def _record_attempt(working_path: Path, platform: str, message: str) -> None:
+    """
+    Keep each platform's last publish attempt for the date (ATTEMPTS_FILE), so
+    a failure can still be seen after the status line is gone.
+    """
+    path = working_path / ATTEMPTS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    data[platform] = {
+        "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "ok": message == "",
+        "error": message,
+    }
+    try:
+        path.write_text(json.dumps(data), encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"Could not record the {platform} attempt: {e}")
+
+
+def _post_url(platform: str, post_id: Optional[str]) -> str:
+    if not post_id:
+        return ""
+    if platform == "instagram":
+        return f"https://www.instagram.com/p/{post_id}/"
+    if platform == "facebook":
+        return social.facebook_post_url(post_id)
+    if platform == "x":
+        return f"https://x.com/i/web/status/{post_id}"
+    return ""
+
+
+@eel.expose
+def get_publish_report(thedate: str) -> Dict[str, dict]:
+    """
+    Per platform, for the date: when it was published (with a link to the
+    post) and the last attempt, failed or not. Only platforms with either.
+    """
+    working_path = WEB_DIR / thedate
+    report: Dict[str, dict] = {}
+    for platform, entry in _read_published(working_path).items():
+        report[platform] = {
+            "published_at": entry.get("published_at") or "an unknown time",
+            "url": _post_url(platform, entry.get("id")),
+        }
+    path = working_path / ATTEMPTS_FILE
+    try:
+        attempts = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if not isinstance(attempts, dict):
+            attempts = {}
+    except (OSError, ValueError):
+        attempts = {}
+    for platform, attempt in attempts.items():
+        report.setdefault(platform, {})["last_attempt"] = attempt
+    return report
+
+
+@eel.expose
+def check_facebook() -> dict:
+    """Test the Facebook Page setup without posting (see social.check_facebook)."""
+    try:
+        result = social.check_facebook()
+    except Exception as e:
+        logger.exception("Facebook check crashed")
+        result = {"ok": False, "steps": [{"name": "Check", "ok": False, "detail": str(e)}]}
+    logger.info(f"Facebook check: {'OK' if result['ok'] else result['steps'][-1]['detail']}")
+    return result
 
 
 def _mark_published(working_path: Path, platform: str, post_id: Optional[str]) -> None:
@@ -2060,6 +2135,7 @@ def _publish(thedate: str, caption: str, force: bool, platforms: Optional[List[s
         except Exception as e:
             logger.exception(f"Publishing to {platform} crashed")
             results[platform] = f"Failed to publish: {e}"
+        _record_attempt(working_path, platform, results[platform])
 
     if any(results[p] == "" for p in to_publish):
         # This day is out, so earlier days' cover histories are no longer needed
