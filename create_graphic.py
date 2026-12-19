@@ -372,6 +372,22 @@ _PASSION_LEGEND_RE = re.compile(
 )
 
 
+# Typos in liturgia.wiara.pl's text, fixed before drawing. Each fix is tied to
+# its context so it can't change an ordinary word: "dana" alone is Polish for
+# "given", but after "pokolenia" it is the tribe of Dan (19 Dec, Sdz 13,2:
+# "z pokolenia dana"). Add new ones here as (pattern, replacement).
+TEXT_CORRECTIONS: List[tuple] = [
+    (re.compile(r"\b(pokoleni[aeu]|pokoleniem|plemieni[aeu]|ziemi|synów|rodu|szczepu)\s+dana\b"),
+     r"\1 Dana"),
+]
+
+
+def _apply_text_corrections(text: str) -> str:
+    for pattern, replacement in TEXT_CORRECTIONS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def _clean_content_list(content_list: List[str]) -> List[str]:
     """Clean and normalize the scraped content list."""
     content_list = _mark_psalm_stanza_refrains(content_list)
@@ -429,7 +445,7 @@ def _clean_content_list(content_list: List[str]) -> List[str]:
             continue
 
         # Strip whitespace
-        cleaned.append(text.strip())
+        cleaned.append(_apply_text_corrections(text.strip()))
 
     return cleaned
 

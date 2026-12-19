@@ -770,3 +770,19 @@ class TestPublishGuards:
             msg = publish("2026-10-15", "caption", False, "req-crash")
         assert msg.startswith("Failed to publish:")
         assert get_publish_result("req-crash") == {"state": "done", "message": msg}
+
+
+class TestTextCorrections:
+    def test_tribe_of_dan_is_capitalised(self):
+        from create_graphic import _apply_text_corrections, _clean_content_list
+
+        # 19 Dec, Sdz 13,2 as liturgia.wiara.pl printed it
+        line = "Był pewien człowiek z Sorea z pokolenia dana, imieniem Manoach."
+        assert _apply_text_corrections(line) == "Był pewien człowiek z Sorea z pokolenia Dana, imieniem Manoach."
+        assert _clean_content_list(["PIERWSZE CZYTANIE", line])[1].endswith("z pokolenia Dana, imieniem Manoach.")
+
+    def test_ordinary_word_dana_untouched(self):
+        from create_graphic import _apply_text_corrections
+
+        for line in ("Jest mi dana łaska.", "władza została mu dana", "Dana i Neftalego"):
+            assert _apply_text_corrections(line) == line
