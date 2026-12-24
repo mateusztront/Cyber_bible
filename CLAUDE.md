@@ -65,6 +65,8 @@ The app handles multiple Polish liturgy readings:
 
 Weekday feasts with two first readings to choose from (e.g. 9 Nov: Ez 47 *albo* 1 Kor 3): liturgia.wiara.pl prints the alternative as DRUGIE CZYTANIE. `_apply_first_reading_choice()` cross-checks the day on **brewiarz.pl** (the reference; no DRUGIE CZYTANIE there = no second reading), keeps one first reading (`first_reading_choice` 0/1, picked in the UI selector that appears on such days) and moves the Gospel acclamation onto the psalm. If brewiarz.pl is unreachable it falls back to `FEASTS_WITH_ALTERNATIVE_FIRST_READING` on non-Sundays.
 
+Days with several sets of readings (Christmas: Msza Wigilii / w nocy / o świcie / w dzień) list them in the page's `content_index` as "Liturgia Słowa wg lekcjonarza z 2015 roku - <Mass>" links to sub-pages `/{date}/{n}`. `get_mass_sets()` returns them (with each Gospel); the chosen sub-page travels as `mass_set` through `_scrape_content_list` / `_get_readings_dict` / `draw_post` / the cover and caption functions (0 = the page's own set). Each set is still published under the same date folder: a second post for the date goes through the usual "already published" confirmation, and `publish(..., mass_set_label)` records which Mass went out (`mass_set` in `_published.json`).
+
 ### Pagination Logic
 Long readings automatically paginate using font size reduction first (down to `FONT_SIZE_MIN`), then split into 2 or 4 pages via `draw_text_pagination_*` functions.
 

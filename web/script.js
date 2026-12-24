@@ -224,7 +224,7 @@ async function displayReading(readingName) {
     textarea.value = 'Loading...';
 
     try {
-        const fullText = await eel.get_full_reading_text(thedate, readingName, firstReadingChoice())();
+        const fullText = await eel.get_full_reading_text(thedate, readingName, firstReadingChoice(), massSet())();
 
         // Parse reference from first line if present
         const lines = fullText.split('\n');
@@ -246,6 +246,61 @@ async function displayReading(readingName) {
         textarea.value = 'Error loading reading';
     }
 }
+
+// =============================================================================
+// SETS OF READINGS (Christmas: Msza Wigilii / w nocy / o świcie / w dzień)
+// =============================================================================
+
+let massSetsDate = '';
+
+// Sub-page of the chosen set, or 0 for the day's own (only) set
+function massSet() {
+    const row = document.getElementById('mass-set-row');
+    if (row.hidden || document.getElementById('input_date').value !== massSetsDate) return 0;
+    return parseInt(document.getElementById('mass-set').value, 10) || 0;
+}
+
+function massSetLabel() {
+    if (!massSet()) return '';
+    const select = document.getElementById('mass-set');
+    const option = select.options[select.selectedIndex];
+    return option ? option.dataset.label || '' : '';
+}
+
+function hideMassSets() {
+    document.getElementById('mass-set-row').hidden = true;
+    document.getElementById('mass-set').innerHTML = '';
+    massSetsDate = '';
+}
+
+async function loadMassSets(thedate) {
+    if (thedate === massSetsDate) return;  // keep the user's pick
+    hideMassSets();
+    let sets = [];
+    try {
+        sets = await eel.get_mass_sets(thedate)();
+    } catch (e) {
+        console.warn('Could not check for sets of readings:', e);
+    }
+    if (!sets || sets.length < 2) return;
+    const select = document.getElementById('mass-set');
+    sets.forEach(set => {
+        const option = document.createElement('option');
+        option.value = String(set.page);
+        option.dataset.label = set.label;
+        option.textContent = set.gospel ? `${set.label} — Ewangelia ${set.gospel}` : set.label;
+        select.appendChild(option);
+    });
+    massSetsDate = thedate;
+    document.getElementById('mass-set-row').hidden = false;
+}
+
+// Another Mass means other readings: reload them (and their first-reading options)
+document.getElementById('mass-set').onchange = () => {
+    hideFirstReadingChoice();
+    document.getElementById('load-readings-btn').click();
+};
+document.getElementById('input_date').addEventListener('change', hideMassSets);
 
 // =============================================================================
 // ALTERNATIVE FIRST READING (weekday feasts, e.g. 9 Nov: Ez 47 albo 1 Kor 3)
@@ -271,7 +326,7 @@ function hideFirstReadingChoice() {
 async function loadFirstReadingOptions(thedate) {
     if (thedate === firstReadingOptionsDate) return;  // keep the user's pick
     hideFirstReadingChoice();
-    const options = await eel.get_first_reading_options(thedate)();
+    const options = await eel.get_first_reading_options(thedate, massSet())();
     if (!options || options.length < 2) return;
     const select = document.getElementById('first-reading-choice');
     options.forEach((ref, i) => {
@@ -311,8 +366,12 @@ document.getElementById('load-readings-btn').onclick = async function() {
         }
 
         refreshCoverHistory(thedate);
+        await loadMassSets(thedate);
         await loadFirstReadingOptions(thedate);
-        currentReadings = await eel.get_readings_for_cover(thedate, firstReadingChoice())();
+        currentReadings = await eel.get_readings_for_cover(thedate, firstReadingChoice(), massSet())();
+        if (massSetLabel()) {
+            showStatus(`Readings loaded: ${massSetLabel()}. Pick another Mass above to change them.`, 'info', false);
+        }
 
         const select = document.getElementById('reading-select');
         select.innerHTML = '<option value="">-- Select a reading --</option>';
@@ -389,6 +448,7 @@ function resetForNewDate() {
     const variationsContainer = document.getElementById('prompt-variations-container');
     if (variationsContainer) variationsContainer.style.display = 'none';
 
+    hideMassSets();
     hideFirstReadingChoice();
     refreshCoverHistory();
 
@@ -402,6 +462,7 @@ function shiftDate(days) {
     const current = input.value ? new Date(input.value) : new Date();
     current.setDate(current.getDate() + days);
     input.value = current.toISOString().slice(0, 10);
+    hideMassSets();
     hideFirstReadingChoice();
     refreshCoverHistory();
     refreshPublishReport();
@@ -423,10 +484,10 @@ document.getElementById('reading-select').onchange = async function() {
 
     try {
         // Get Polish reading for display
-        selectedReadingText = await eel.get_full_reading_text(thedate, selectedReadingName, firstReadingChoice())();
+        selectedReadingText = await eel.get_full_reading_text(thedate, selectedReadingName, firstReadingChoice(), massSet())();
 
         // Get English reading text using Bible API (based on Polish reference)
-        const englishText = await eel.get_english_reading_text(thedate, selectedReadingName, firstReadingChoice())();
+        const englishText = await eel.get_english_reading_text(thedate, selectedReadingName, firstReadingChoice(), massSet())();
 
         if (englishText && !englishText.startsWith('Error') && !englishText.startsWith('Could not')) {
             // The Bible text can contain words Midjourney refuses (8 Dec, Lk 1:27:
@@ -809,7 +870,7 @@ document.querySelector(".posts").onclick = async function() {
     console.log('Creating post for:', thedate);
 
     try {
-        const box = await eel.draw_post(thedate, firstReadingChoice())();
+        const box = await eel.draw_post(thedate, firstReadingChoice(), massSet())();
         console.log('Generated files:', box);
 
         const container = document.getElementById('images-container');
@@ -967,7 +1028,8 @@ async function refreshPublishReport(thedate) {
         const attempt = entry.last_attempt;
         if (entry.published_at) {
             line.className = 'ok';
-            line.textContent = `✓ ${PLATFORM_LABELS[platform]}: published ${formatReportTime(entry.published_at)}`;
+            line.textContent = `✓ ${PLATFORM_LABELS[platform]}: published ${formatReportTime(entry.published_at)}` +
+                (entry.mass_set ? ` (${entry.mass_set})` : '');
             if (entry.url) {
                 const a = document.createElement('a');
                 a.href = entry.url;
@@ -1070,13 +1132,21 @@ document.querySelector(".publish").onclick = async function() {
         if (!(await checkPostBeforePublish(thedate))) return;
 
         // No platform has an undo, so publishing a date twice needs a yes
-        const status = await eel.get_publish_status(thedate)();
+        const report = await eel.get_publish_report(thedate)();
+        const status = {};
+        Object.entries(report).forEach(([p, entry]) => { if (entry.published_at) status[p] = entry.published_at; });
         const already = platforms.filter(p => status[p]);
         let force = false;
         if (already.length) {
-            const when = already.map(p => `${PLATFORM_LABELS[p]}: ${formatPublishedAt(status[p])}`).join('\n');
+            // On days with several Masses, say which one went out and which one this is
+            const current = massSetLabel();
+            const when = already.map(p => `${PLATFORM_LABELS[p]}: ${formatPublishedAt(status[p])}` +
+                (report[p].mass_set ? ` (${report[p].mass_set})` : '')).join('\n');
+            const thisPost = current ? `\n\nThis post: ${current}` : '';
+            const otherMass = current && already.every(p => report[p].mass_set && report[p].mass_set !== current);
             if (already.length === platforms.length) {
-                if (!confirm(`The post for ${thedate} was already published:\n${when}\n\nPublish it again?`)) {
+                if (!confirm(`The post for ${thedate} was already published:\n${when}${thisPost}\n\n` +
+                             (otherMass ? 'Publish this one too?' : 'Publish it again?'))) {
                     showPublishStatus('Not published again.', 'info');
                     return;
                 }
@@ -1084,7 +1154,7 @@ document.querySelector(".publish").onclick = async function() {
             } else {
                 const rest = platforms.filter(p => !status[p]);
                 force = confirm(
-                    `The post for ${thedate} was already published:\n${when}\n\n` +
+                    `The post for ${thedate} was already published:\n${when}${thisPost}\n\n` +
                     `OK = publish there again too\nCancel = publish only to ${listPlatforms(rest)}`
                 );
                 if (!force) platforms = rest;
@@ -1095,7 +1165,7 @@ document.querySelector(".publish").onclick = async function() {
         const requestId = Date.now().toString(36) + Math.random().toString(36).slice(2);
         let publish_answer;
         try {
-            publish_answer = await eel.publish(thedate, cap, force, requestId, platforms)();
+            publish_answer = await eel.publish(thedate, cap, force, requestId, platforms, massSetLabel())();
         } catch (error) {
             console.warn('Publish reply lost:', error);
             showPublishStatus('Connection lost while publishing. Checking the result on the server…', 'warning');

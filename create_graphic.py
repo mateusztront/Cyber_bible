@@ -142,6 +142,30 @@ def _extract_vigil_page_nums(idx_div) -> set:
     return page_nums
 
 
+_MASS_SET_RE = re.compile(r"lekcjonarza z \d{4} roku\s*[-–—]\s*(.+)$", re.IGNORECASE)
+
+
+def _extract_mass_sets(idx_div) -> List[tuple]:
+    """
+    Alternative sets of readings on one page, as (label, sub-page number), in
+    page order. Christmas has four, one per Mass: links "Liturgia Słowa wg
+    lekcjonarza z 2015 roku - Msza Wigilii / w nocy / o świcie / w dzień".
+    Video versions and the old lectionary are left out. The page itself shows
+    the first set.
+    """
+    sets = []
+    for a in idx_div.find_all("a", href=True):
+        text = " ".join(a.get_text().split())
+        upper = text.upper()
+        if "WIDEO" in upper or "STAREGO" in upper:
+            continue
+        match = _MASS_SET_RE.search(text)
+        page = re.search(r"/(\d+)#", a["href"]) or re.search(r"/(\d+)/?$", a["href"])
+        if match and page:
+            sets.append((match.group(1).strip(), int(page.group(1))))
+    return sets
+
+
 # liturgia.wiara.pl sometimes answers slowly or not at all for a while, so
 # every page is tried a few times before giving up.
 LITURGY_FETCH_ATTEMPTS = 3
@@ -188,18 +212,38 @@ def _fetch_liturgy_page(url: str) -> requests.Response:
     )
 
 
-def _scrape_content_list(thedate: str) -> List[str]:
-    """Raw content lines for a date (cached for a few minutes; see _content_cache)."""
-    cached = _content_cache.get(thedate)
+def _scrape_content_list(thedate: str, mass_set: int = 0) -> List[str]:
+    """
+    Raw content lines for a date (cached for a few minutes; see _content_cache).
+    mass_set: sub-page of one of the date's alternative sets of readings
+    (get_mass_sets), or 0 for the page itself.
+    """
+    key = f"{thedate}#{int(mass_set or 0)}" if mass_set else thedate
+    cached = _content_cache.get(key)
     if cached and time.monotonic() - cached[0] < CONTENT_CACHE_SECONDS:
         return list(cached[1])
-    content_list = _download_content_list(thedate)
-    _content_cache[thedate] = (time.monotonic(), list(content_list))
+    content_list = _download_content_list(thedate, int(mass_set or 0))
+    _content_cache[key] = (time.monotonic(), list(content_list))
     return content_list
 
 
-def _download_content_list(thedate: str) -> List[str]:
+def _download_mass_set(thedate: str, mass_set: int) -> List[str]:
+    """Content lines of one alternative set of readings (a sub-page)."""
+    response = _fetch_liturgy_page(f"{LITURGY_URL_PL}/{thedate}/{mass_set}")
+    soup = BeautifulSoup(response.content, "html.parser")
+    areas = soup.find_all("div", "txt__rich-area")
+    if len(areas) < 2:
+        raise ReadingsUnavailable(f"No readings found on liturgia.wiara.pl for {thedate}, set {mass_set}")
+    area = areas[1]
+    for ci in area.find_all("div", "content_index"):
+        ci.decompose()
+    return area.get_text().split("\n")
+
+
+def _download_content_list(thedate: str, mass_set: int = 0) -> List[str]:
     """Fetch raw content list for a given date, handling paginated vigil pages."""
+    if mass_set:
+        return _download_mass_set(thedate, mass_set)
     url = f"{LITURGY_URL_PL}/{thedate}"
     response = _fetch_liturgy_page(url)
 
@@ -1647,7 +1691,7 @@ def _generate_vigil_images(
 
 
 @eel.expose
-def draw_post(thedate: str, first_reading_choice: int = 0) -> List[str]:
+def draw_post(thedate: str, first_reading_choice: int = 0, mass_set: int = 0) -> List[str]:
     """
     Create post graphics for a given date.
 
@@ -1655,6 +1699,8 @@ def draw_post(thedate: str, first_reading_choice: int = 0) -> List[str]:
         thedate: Date string in YYYY-MM-DD format
         first_reading_choice: On weekday feasts with two first readings to
             choose from, 0 = first option, 1 = the alternative
+        mass_set: On days with several sets of readings (Christmas), the
+            chosen set's sub-page (get_mass_sets); 0 = the page's own set
 
     Returns:
         List of generated file paths
@@ -1662,7 +1708,7 @@ def draw_post(thedate: str, first_reading_choice: int = 0) -> List[str]:
     logger.info(f"Fetching readings for {thedate}")
 
     try:
-        content_list = _scrape_content_list(thedate)
+        content_list = _scrape_content_list(thedate, mass_set)
     except (requests.RequestException, ValueError) as e:
         logger.error(f"Failed to fetch readings: {e}")
         return []
@@ -1824,7 +1870,9 @@ def _fetch_english_bible_text(reference: str) -> Optional[str]:
 
 
 @eel.expose
-def get_english_reading_text(thedate: str, reading_name: str, first_reading_choice: int = 0) -> str:
+def get_english_reading_text(
+    thedate: str, reading_name: str, first_reading_choice: int = 0, mass_set: int = 0
+) -> str:
     """
     Get English reading text by parsing Polish reference and fetching from Bible API.
 
@@ -1837,7 +1885,7 @@ def get_english_reading_text(thedate: str, reading_name: str, first_reading_choi
     """
     try:
         # Get Polish reading to extract reference
-        content_dic = _get_readings_dict(thedate, first_reading_choice)
+        content_dic = _get_readings_dict(thedate, first_reading_choice, mass_set)
 
         if reading_name not in content_dic:
             return f"Reading '{reading_name}' not found"
@@ -2028,6 +2076,7 @@ def get_publish_report(thedate: str) -> Dict[str, dict]:
         report[platform] = {
             "published_at": entry.get("published_at") or "an unknown time",
             "url": _post_url(platform, entry.get("id")),
+            "mass_set": entry.get("mass_set", ""),
         }
     path = working_path / ATTEMPTS_FILE
     try:
@@ -2051,6 +2100,21 @@ def check_facebook() -> dict:
         result = {"ok": False, "steps": [{"name": "Check", "ok": False, "detail": str(e)}]}
     logger.info(f"Facebook check: {'OK' if result['ok'] else result['steps'][-1]['detail']}")
     return result
+
+
+def _label_published(working_path: Path, platform: str, label: str) -> None:
+    """Note which set of readings (e.g. "Msza w nocy") the platform's post was."""
+    marker_path = working_path / PUBLISHED_MARKER
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+        entry = data["platforms"][platform]
+    except (OSError, ValueError, KeyError, TypeError):
+        return  # nothing published there (yet)
+    entry["mass_set"] = label
+    try:
+        marker_path.write_text(json.dumps(data), encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"Could not note the set of readings for {platform}: {e}")
 
 
 def _mark_published(working_path: Path, platform: str, post_id: Optional[str]) -> None:
@@ -2083,6 +2147,7 @@ def publish(
     force: bool = False,
     request_id: str = "",
     platforms: Optional[List[str]] = None,
+    mass_set_label: str = "",
 ) -> str:
     """
     Publish the date's images to Instagram, Facebook and/or X.
@@ -2093,6 +2158,8 @@ def publish(
         force: Publish even where this date was already published
         request_id: Browser-generated id for get_publish_result()
         platforms: Any of "instagram", "facebook", "x" (default: Instagram only)
+        mass_set_label: Which set of readings this post is ("Msza w nocy"), on
+            days with several; recorded so a second post for the date can say so
 
     Returns:
         Empty string if every platform succeeded. Otherwise the error; with
@@ -2102,7 +2169,7 @@ def publish(
     if request_id:
         _publish_results[request_id] = None
     try:
-        msg = _publish(thedate, caption, force, platforms)
+        msg = _publish(thedate, caption, force, platforms, mass_set_label)
     except Exception as e:
         logger.exception("publish() crashed")
         msg = f"Failed to publish: {e}"
@@ -2111,7 +2178,9 @@ def publish(
     return msg
 
 
-def _publish(thedate: str, caption: str, force: bool, platforms: Optional[List[str]] = None) -> str:
+def _publish(
+    thedate: str, caption: str, force: bool, platforms: Optional[List[str]] = None, mass_set_label: str = ""
+) -> str:
     if platforms is None:
         platforms = ["instagram"]
     selected = [p for p in PLATFORMS if p in platforms]
@@ -2152,6 +2221,10 @@ def _publish(thedate: str, caption: str, force: bool, platforms: Optional[List[s
             logger.exception(f"Publishing to {platform} crashed")
             results[platform] = f"Failed to publish: {e}"
         _record_attempt(working_path, platform, results[platform])
+        # Only what this publish put live: a failure leaves the earlier post's label
+        went_live = results[platform] == "" or "is live, but reply" in results[platform]
+        if mass_set_label and went_live:
+            _label_published(working_path, platform, mass_set_label)
 
     if any(results[p] == "" for p in to_publish):
         # This day is out, so earlier days' cover histories are no longer needed
@@ -2313,7 +2386,7 @@ def _publish_x(thedate: str, working_path: Path, ordered_files: List[Path], capt
 
 
 def _get_readings_dict(
-    thedate: str, first_reading_choice: Optional[int] = 0
+    thedate: str, first_reading_choice: Optional[int] = 0, mass_set: int = 0
 ) -> Dict[str, List[str]]:
     """
     Fetch and parse readings for a given date.
@@ -2323,7 +2396,7 @@ def _get_readings_dict(
     first_reading_choice=None leaves an alternative first reading in place
     (as DRUGIE CZYTANIE) instead of picking one.
     """
-    content_list = _scrape_content_list(thedate)
+    content_list = _scrape_content_list(thedate, mass_set)
     content_list = _normalize_vigil_markers(content_list, thedate)
     content_list = _clean_content_list(content_list)
     content_list = _normalize_readings(content_list)
@@ -2348,14 +2421,57 @@ def _get_readings_dict(
     return content_dic
 
 
+_mass_sets_cache: Dict[str, tuple] = {}
+
+
+def _mass_sets_for(thedate: str) -> List[tuple]:
+    """(label, sub-page) of the date's alternative sets of readings; [] if one set."""
+    cached = _mass_sets_cache.get(thedate)
+    if cached and time.monotonic() - cached[0] < CONTENT_CACHE_SECONDS:
+        return list(cached[1])
+    response = _fetch_liturgy_page(f"{LITURGY_URL_PL}/{thedate}")
+    soup = BeautifulSoup(response.content, "html.parser")
+    idx_div = soup.find("div", "content_index")
+    sets = _extract_mass_sets(idx_div) if idx_div else []
+    if len(sets) < 2:
+        sets = []
+    _mass_sets_cache[thedate] = (time.monotonic(), list(sets))
+    return sets
+
+
 @eel.expose
-def get_first_reading_options(thedate: str) -> List[str]:
+def get_mass_sets(thedate: str) -> List[dict]:
+    """
+    The date's sets of readings to choose from (Christmas: Msza Wigilii, w nocy,
+    o świcie, w dzień), each {"page", "label", "gospel"}; [] on ordinary days.
+    """
+    try:
+        sets = _mass_sets_for(thedate)
+    except Exception as e:
+        logger.error(f"Failed to check for alternative sets of readings: {e}")
+        return []
+    result = []
+    for label, page in sets:
+        gospel = ""
+        try:
+            gospel_lines = _get_readings_dict(thedate, 0, page).get("EWANGELIA") or []
+            gospel = gospel_lines[0] if gospel_lines else ""
+        except Exception as e:
+            logger.warning(f"Could not read the Gospel of '{label}' for {thedate}: {e}")
+        result.append({"page": page, "label": label, "gospel": gospel})
+    if result:
+        logger.info(f"{thedate}: {len(result)} sets of readings: " + ", ".join(r["label"] for r in result))
+    return result
+
+
+@eel.expose
+def get_first_reading_options(thedate: str, mass_set: int = 0) -> List[str]:
     """
     References of the first readings to choose from on weekday feasts
     (e.g. ["Ez 47,1-2.8-9.12", "1 Kor 3.9b-11.16-17"]), or [] on other days.
     """
     try:
-        content_dic = _get_readings_dict(thedate, first_reading_choice=None)
+        content_dic = _get_readings_dict(thedate, first_reading_choice=None, mass_set=mass_set)
         if not _has_alternative_first_reading(thedate, content_dic):
             return []
         return [
@@ -2368,14 +2484,14 @@ def get_first_reading_options(thedate: str) -> List[str]:
 
 
 @eel.expose
-def get_readings_for_cover(thedate: str, first_reading_choice: int = 0) -> Dict[str, str]:
+def get_readings_for_cover(thedate: str, first_reading_choice: int = 0, mass_set: int = 0) -> Dict[str, str]:
     """
     Get readings dictionary for user to select which one to use for cover.
 
     Returns dict with reading names as keys and preview text as values.
     """
     try:
-        content_dic = _get_readings_dict(thedate, first_reading_choice)
+        content_dic = _get_readings_dict(thedate, first_reading_choice, mass_set)
         logger.info(f"get_readings_for_cover({thedate}) -> {list(content_dic.keys())}")
 
         # Return preview (first few lines) of each reading
@@ -2397,10 +2513,12 @@ def get_readings_for_cover(thedate: str, first_reading_choice: int = 0) -> Dict[
 
 
 @eel.expose
-def get_full_reading_text(thedate: str, reading_name: str, first_reading_choice: int = 0) -> str:
+def get_full_reading_text(
+    thedate: str, reading_name: str, first_reading_choice: int = 0, mass_set: int = 0
+) -> str:
     """Get the full text of a specific reading."""
     try:
-        content_dic = _get_readings_dict(thedate, first_reading_choice)
+        content_dic = _get_readings_dict(thedate, first_reading_choice, mass_set)
         if reading_name in content_dic:
             return "\n".join(content_dic[reading_name])
         return ""

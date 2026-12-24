@@ -31,6 +31,7 @@
       .controls[hidden] {
         display: none;
       }
+      #mass-set-row,
       #first-reading-choice-row {
         align-items: center;
       }
@@ -479,6 +480,12 @@
         <button id="next-date-btn" class="secondary" title="Next day">&#9654;</button>
         <button id="load-readings-btn">Load Readings</button>
         <button id="reset-btn" class="secondary">Reset</button>
+      </div>
+
+      <!-- Days with several sets of readings (Christmas: Msza Wigilii / w nocy / o świcie / w dzień) -->
+      <div class="controls" id="mass-set-row" hidden>
+        <label for="mass-set">Mass (set of readings):</label>
+        <select id="mass-set"></select>
       </div>
 
       <!-- Weekday feasts with two first readings to choose from (e.g. 9 Nov: Ez 47 albo 1 Kor 3) -->
