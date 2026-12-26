@@ -183,6 +183,40 @@ def add_image(
     return item
 
 
+def add_uploaded_image(web_dir: Path, thedate: str, image_bytes: bytes, reading: str = "") -> dict:
+    """
+    Record a cover made outside the app (e.g. in Midjourney's web editor) and
+    make it the cover. Saved as JPEG; it has no Midjourney buttons, so it
+    can't be varied from here.
+    """
+    from io import BytesIO
+    from PIL import Image, ImageOps
+
+    img = ImageOps.exif_transpose(Image.open(BytesIO(image_bytes))).convert("RGB")
+    data = load(web_dir, thedate)
+    item_id = _next_id(data)
+    filename = f"{item_id}-upload.jpg"
+    folder = history_dir(web_dir, thedate)
+    folder.mkdir(parents=True, exist_ok=True)
+    img.save(folder / filename, "JPEG", quality=95)
+    item = {
+        "id": item_id,
+        "type": "image",
+        "created_at": _now(),
+        "prompt": "",
+        "grid": None,
+        "variant": "upload",
+        "reading": reading,
+        "message_id": "",
+        "vary": {},
+        "file": filename,
+    }
+    data["items"].append(item)
+    _save(web_dir, thedate, data)
+    set_cover(web_dir, thedate, item_id)
+    return item
+
+
 def set_cover(web_dir: Path, thedate: str, image_id: int) -> Path:
     """Make history image `image_id` the day's cover (web/<date>/mateusztront.jpg)."""
     data = load(web_dir, thedate)

@@ -746,7 +746,10 @@ function historyLabel(item) {
         return `<strong>#${item.id} · grid</strong>${escapeHtml(origin)}` +
                (picked ? `<br>picked: ${escapeHtml(picked)}` : '');
     }
-    return `<strong>#${item.id}</strong>${escapeHtml(item.variant)} from grid #${item.grid}` +
+    const origin = item.variant === 'upload'
+        ? 'uploaded'
+        : `${escapeHtml(item.variant)} from grid #${item.grid}`;
+    return `<strong>#${item.id}</strong>${origin}` +
            (item.reading ? `<br>${escapeHtml(item.reading)}` : '');
 }
 
@@ -857,6 +860,56 @@ async function varyHistoryImage(thedate, imageId, strength) {
 }
 
 document.getElementById('input_date').addEventListener('change', () => refreshCoverHistory());
+
+// Upload a cover from this device. Shrunk to at most 2048 px as a JPEG first,
+// so a 4096 px Midjourney image doesn't have to travel over a phone connection.
+function imageFileToDataUrl(file, maxSide = 2048) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+            const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(img.naturalWidth * scale);
+            canvas.height = Math.round(img.naturalHeight * scale);
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            URL.revokeObjectURL(url);
+            resolve(canvas.toDataURL('image/jpeg', 0.92));
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('this file is not an image the browser can open')); };
+        img.src = url;
+    });
+}
+
+document.getElementById('upload-cover-btn').onclick = () => {
+    if (!document.getElementById('input_date').value) {
+        showStatus('Please select a date first.', 'warning');
+        return;
+    }
+    document.getElementById('upload-cover-input').click();
+};
+
+document.getElementById('upload-cover-input').onchange = async function() {
+    const file = this.files && this.files[0];
+    this.value = '';  // picking the same file again still triggers a change
+    if (!file) return;
+    const thedate = document.getElementById('input_date').value;
+    showLoading(`Uploading ${file.name}…`);
+    try {
+        const dataUrl = await imageFileToDataUrl(file);
+        const result = await eel.upload_cover(thedate, dataUrl, selectedReadingName || '')();
+        if (result.startsWith('Error:')) {
+            showStatus(result, 'error');
+            return;
+        }
+        showCoverPreview(result);
+        showStatus(`Cover uploaded for ${thedate}` +
+                   (selectedReadingName ? ` (${selectedReadingName})` : '') + '. Publish will use it.', 'success');
+        refreshCoverHistory(thedate);
+    } catch (error) {
+        showStatus('Upload failed: ' + ((error && error.message) || error), 'error');
+    }
+};
 document.addEventListener('DOMContentLoaded', () => setTimeout(() => refreshCoverHistory(), 0));
 
 // =============================================================================

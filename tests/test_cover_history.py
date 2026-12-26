@@ -357,3 +357,37 @@ class TestPublishCheck:
         (day / "a.jpg").write_bytes(b"x")
         (day / "_order.txt").write_text("a.jpg\nmissing.jpg\n", encoding="utf-8")
         assert cg.get_publish_check(DAY)["reading_images"] == 1
+
+
+class TestUploadCover:
+    def _data_url(self, size=(300, 300), fmt="WEBP"):
+        import base64
+        from io import BytesIO
+
+        buf = BytesIO()
+        Image.new("RGB", size, "white").save(buf, fmt)
+        return f"data:image/{fmt.lower()};base64," + base64.b64encode(buf.getvalue()).decode()
+
+    def test_upload_becomes_cover_and_history_item(self, tmp_path):
+        with patch.object(cg, "WEB_DIR", tmp_path):
+            assert cg.upload_cover("2026-12-26", self._data_url(), "EWANGELIA") == "/2026-12-26/mateusztront.jpg"
+            history = cg.get_cover_history("2026-12-26")
+            check = cg.get_publish_check("2026-12-26")
+        cover = tmp_path / "2026-12-26" / "mateusztront.jpg"
+        assert Image.open(cover).format == "JPEG"  # webp converted
+        item = history["items"][0]
+        assert (item["variant"], item["reading"], history["cover"]) == ("upload", "EWANGELIA", item["id"])
+        assert item["can_vary"] == {"subtle": False, "strong": False}
+        assert check["cover"] is True and check["cover_reading"] == "EWANGELIA"
+
+    def test_upload_after_midjourney_images(self, tmp_path):
+        with patch.object(cg, "WEB_DIR", tmp_path):
+            cg.upload_cover("2026-12-26", self._data_url())
+            cg.upload_cover("2026-12-26", self._data_url(fmt="PNG"))
+            ids = [i["id"] for i in cg.get_cover_history("2026-12-26")["items"]]
+        assert ids == [2, 1]
+
+    def test_garbage_is_reported(self, tmp_path):
+        with patch.object(cg, "WEB_DIR", tmp_path):
+            assert cg.upload_cover("2026-12-26", "data:image/png;base64,bm90IGFuIGltYWdl").startswith("Error:")
+            assert cg.upload_cover("", self._data_url()) == "Error: pick a date first"

@@ -2746,6 +2746,29 @@ def get_publish_check(thedate: str) -> dict:
 
 
 @eel.expose
+def upload_cover(thedate: str, data_url: str, reading_name: str = "") -> str:
+    """
+    Use an image from the user's device as the day's cover (kept in the cover
+    history). data_url: "data:image/...;base64,...". Returns the cover's path
+    or "Error: ...".
+    """
+    import base64
+
+    try:
+        if not thedate:
+            return "Error: pick a date first"
+        payload = data_url.split(",", 1)[1] if "," in data_url else data_url
+        image_bytes = base64.b64decode(payload)
+        (WEB_DIR / thedate).mkdir(parents=True, exist_ok=True)
+        item = cover_history.add_uploaded_image(WEB_DIR, thedate, image_bytes, reading_name or "")
+        logger.info(f"Cover for {thedate} uploaded as history #{item['id']} ({len(image_bytes)} bytes)")
+        return f"/{thedate}/{cover_history.COVER_FILENAME}"
+    except Exception as e:
+        logger.error(f"Failed to upload cover: {e}")
+        return f"Error: couldn't use that image ({e})"
+
+
+@eel.expose
 def use_history_cover(thedate: str, image_id: int) -> str:
     """Make any image from the day's history the cover. Returns its path or "Error: ..."."""
     try:
